@@ -1,0 +1,7 @@
+{
+  "id": "paseo-a2a",
+  "name": "Paseo A2A",
+  "description": "Expose agents on this Paseo daemon through the Agent2Agent protocol.",
+  "requirements": { "paseo": ">=0.19.1" },
+  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts", "--registry=https://registry.npmjs.org"]]
+}
