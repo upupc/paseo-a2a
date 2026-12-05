@@ -6,6 +6,7 @@ import { AgentEvent, type AgentExecutor, type ExecutionEventBus, type RequestCon
 import type { PaseoAgentHandle, PaseoApi } from "@getpaseo/client";
 import type { Settings } from "../shared/contracts";
 import type { Store } from "./store";
+import { taskTitle } from "./task-title";
 
 const runCli = promisify(execFile);
 const label = { source: "paseo-a2a" };
@@ -50,26 +51,32 @@ export class Executor implements AgentExecutor {
     });
   }
 
-  private async sessionAgent(owner: string, contextId: string, settings: Settings) {
+  private async sessionAgent(owner: string, contextId: string, settings: Settings, text: string) {
     const session = this.store.session(owner, contextId);
     if (session?.agent_id) {
       const handle = this.paseo.agents.ref(session.agent_id);
       if (!await handle.refresh()) throw new Error("The Paseo session no longer exists.");
       return handle;
     }
-    let handle: PaseoAgentHandle;
     if (session?.legacy_thread) {
       const { stdout } = await this.cli(["import", "--provider", "codex", "--cwd", settings.workspace,
         "--label", "source=paseo-a2a", "--json", session.legacy_thread], 30_000);
-      handle = this.paseo.agents.ref(JSON.parse(stdout).agentId);
-    } else {
-      handle = await this.paseo.agents.create({
-        cwd: settings.workspace, config: { provider: settings.provider + "/" + settings.model, modeId: settings.mode },
-        title: "A2A · " + settings.provider, labels: label,
-        idempotencyKey: createKey(owner, contextId),
+      const handle = this.paseo.agents.ref(JSON.parse(stdout).agentId);
+      this.store.saveSession(owner, contextId, handle.id);
+      return handle;
+    }
+
+    const title = taskTitle(text, contextId);
+    const handle = await this.paseo.agents.create({
+      cwd: settings.workspace, config: { provider: settings.provider + "/" + settings.model, modeId: settings.mode },
+      title, labels: label, idempotencyKey: createKey(owner, contextId),
+    });
+    this.store.saveSession(owner, contextId, handle.id);
+    if (handle.workspaceId) {
+      void this.paseo.workspaces.ref(handle.workspaceId).setTitle(title).catch((error: unknown) => {
+        console.warn("Paseo A2A could not set the workspace title.", error instanceof Error ? error.name : "");
       });
     }
-    this.store.saveSession(owner, contextId, handle.id);
     return handle;
   }
 
@@ -109,7 +116,7 @@ export class Executor implements AgentExecutor {
     try {
       const settings = this.store.settings().settings;
       const previous = this.store.session(owner, contextId);
-      const handle = await this.sessionAgent(owner, contextId, settings);
+      const handle = await this.sessionAgent(owner, contextId, settings, text);
       const snapshot = (await handle.refresh())?.agent;
       if (snapshot?.status === "running") throw new Error("This Paseo agent already has a running turn.");
       const messageId = randomUUID();
