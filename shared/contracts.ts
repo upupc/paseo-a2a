@@ -1,6 +1,19 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+export const agentSkillSchema = z.object({
+  id: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "Use letters, numbers, dots, underscores, or hyphens.")
+    .refine((id) => id.toLowerCase() !== "coding", "The coding skill ID is reserved."),
+  name: z.string().trim().min(1, "Enter a name."),
+  description: z.string().trim().min(1, "Enter a description."),
+  tags: z.array(z.string().trim().min(1)),
+});
+export type AgentSkill = z.infer<typeof agentSkillSchema>;
+const skillsSchema = z.array(agentSkillSchema).refine(
+  (skills) => new Set(skills.map(({ id }) => id.toLowerCase())).size === skills.length,
+  "Skill IDs must be unique.",
+);
+
 export const settingsSchema = z.object({
   enabled: z.boolean(),
   port: z.number().int().min(1).max(65535),
@@ -16,6 +29,7 @@ export const settingsSchema = z.object({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1),
   mode: z.string().trim().min(1),
+  skills: skillsSchema.default([]),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 const options = z.object({ id: z.string(), label: z.string() });
@@ -34,7 +48,9 @@ const name = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const device = z.object({ name, createdAt: z.string() });
 export const getState = defineRpc({ name: "state.get", input: z.object({}), output: state });
 export const saveSettings = defineRpc({
-  name: "state.save", input: z.object({ settings: settingsSchema, revision: z.number() }), output: state,
+  name: "state.save",
+  input: z.object({ settings: settingsSchema.extend({ skills: skillsSchema.optional() }), revision: z.number() }),
+  output: state,
 });
 export const listTokens = defineRpc({ name: "tokens.list", input: z.object({}), output: z.array(device) });
 export const issueToken = defineRpc({

@@ -9,6 +9,7 @@ import { type AgentExecutor } from "@a2a-js/sdk/server";
 import { TaskState } from "@a2a-js/sdk";
 import { HttpService } from "../server/http";
 import { defaultSettings, Store } from "../server/store";
+import { settingsSchema } from "../shared/contracts";
 
 const executor: AgentExecutor = {
   async execute({ taskId: id, contextId, userMessage }, bus) {
@@ -44,6 +45,24 @@ test("HTTP lifecycle and requests stay isolated by device", async () => {
     };
     assert.equal(card.supportedInterfaces[0].url, origin);
     assert.equal(card.securitySchemes.bearer.httpAuthSecurityScheme.scheme, "Bearer");
+
+    // A database written before Agent Card skills were configurable has no skills property.
+    const oldSettings = { ...defaultSettings, port, skills: undefined };
+    store.db.prepare("INSERT INTO settings (id, revision, data) VALUES (1, 1, ?)")
+      .run(JSON.stringify(oldSettings));
+    assert.deepEqual(store.settings().settings.skills, []);
+    const skill = { id: "code-analysis", name: "Code analysis", description: "Analyze source code.", tags: ["analysis"] };
+    const settings = { ...store.settings().settings, skills: [skill] };
+    assert.equal(settingsSchema.safeParse({ ...settings, skills: [skill, { ...skill, id: "CODE-ANALYSIS" }] }).success, false);
+    assert.equal(settingsSchema.safeParse({ ...settings, skills: [{ ...skill, id: "coding" }] }).success, false);
+    await service.apply(settings, () => store.saveSettings(settings, 1));
+    assert.deepEqual(store.settings().settings.skills, [skill]);
+    const updatedCard = await (await fetch(origin + "/.well-known/agent-card.json")).json() as {
+      skills: { id: string; name: string; tags: string[] }[];
+    };
+    assert.deepEqual(updatedCard.skills.map(({ id }) => id), ["coding", skill.id]);
+    assert.equal(updatedCard.skills[1].name, skill.name);
+    assert.deepEqual(updatedCard.skills[1].tags, skill.tags);
 
     const first = store.issue("first", false);
     const second = store.issue("second", false);

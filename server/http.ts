@@ -5,11 +5,11 @@ import { A2A_PROTOCOL_VERSION, AgentCard } from "@a2a-js/sdk";
 import { DefaultRequestHandler, type AgentExecutor } from "@a2a-js/sdk/server";
 import { jsonRpcHandler, restHandler, type UserBuilder } from "@a2a-js/sdk/server/express";
 import type { Store } from "./store";
-import type { Settings } from "../shared/contracts";
+import type { AgentSkill, Settings } from "../shared/contracts";
 
 const cardPath = "/.well-known/agent-card.json";
 
-export function cardFor(origin: string): AgentCard {
+export function cardFor(origin: string, configuredSkills: AgentSkill[] = []): AgentCard {
   return {
     name: "Paseo A2A",
     description: "Run a coding agent on this Paseo host.",
@@ -23,10 +23,12 @@ export function cardFor(origin: string): AgentCard {
       scheme: "Bearer", bearerFormat: "", description: "Device token generated in Paseo.",
     } } } },
     securityRequirements: [{ schemes: { bearer: { list: [] } } }],
-    skills: [{
-      id: "coding", name: "Coding agent", description: "Run a task using the configured Paseo provider.",
-      tags: ["coding"], examples: [], inputModes: ["text/plain"], outputModes: ["text/plain"], securityRequirements: [],
-    }],
+    skills: [
+      { id: "coding", name: "Coding agent", description: "Run a task using the configured Paseo provider.", tags: ["coding"] },
+      ...configuredSkills,
+    ].map((skill) => ({
+      ...skill, examples: [], inputModes: ["text/plain"], outputModes: ["text/plain"], securityRequirements: [],
+    })),
     defaultInputModes: ["text/plain"], defaultOutputModes: ["text/plain"], documentationUrl: "", signatures: [],
   };
 }
@@ -56,7 +58,7 @@ export class HttpService {
         res.sendStatus(400);
         return;
       }
-      res.json(AgentCard.toJSON(cardFor(origin)));
+      res.json(AgentCard.toJSON(cardFor(origin, this.settings?.skills)));
     });
     app.get("/healthz", (_req, res) => { res.json({ status: "ok" }); });
     app.use((req, res, next) => {

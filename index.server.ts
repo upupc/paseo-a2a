@@ -75,7 +75,7 @@ export default function contribute(server: PluginServerContext) {
         throw new Error("Select a supported provider, model and permission mode.");
       }
     }
-    const updated = { ...settings, workspace };
+    const updated = { ...settings, workspace, skills: settings.skills ?? old.skills };
     await http.apply(updated, () => store.saveSettings(updated, revision));
     error = null;
     return state(ctx.paseo.providers);

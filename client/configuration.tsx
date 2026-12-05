@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, ScrollView, SettingsSelect, SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { getProviderOptions, getState, issueToken, listTokens, revokeToken, saveSettings } from "../shared/contracts";
+import { copyText, Icon, Modal, ScrollView, SettingsSelect, SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { agentSkillSchema, getProviderOptions, getState, issueToken, listTokens, revokeToken, saveSettings, type AgentSkill } from "../shared/contracts";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 type RuntimeState = Awaited<ReturnType<ReturnType<typeof useStateRpc>>>;
@@ -11,6 +11,8 @@ type ProviderOptions = { models: Choice[]; modes: Choice[] };
 type Choice = { id: string; label: string };
 type DeviceAction = { name: string; action: "rotate" | "revoke" };
 type Operation = "refresh" | "save" | "provider" | "token";
+type SkillEditor = { index: number | null; fields: Omit<AgentSkill, "tags"> & { tags: string } };
+type SkillErrors = Partial<Record<keyof AgentSkill, string>>;
 
 function useStateRpc() { return useRpc(getState); }
 
@@ -19,9 +21,10 @@ function choices(selected: string, options: Choice[]) {
   return values.some(({ value }) => value === selected) ? values : [{ value: selected, label: selected }, ...values];
 }
 
-function Action({ colors, label, icon, variant = "secondary", disabled, onPress }: {
+function Action({ colors, label, accessibilityLabel = label, icon, variant = "secondary", disabled, onPress }: {
   colors: Colors;
   label: string;
+  accessibilityLabel?: string;
   icon?: string;
   variant?: "primary" | "secondary" | "danger";
   disabled?: boolean;
@@ -30,7 +33,7 @@ function Action({ colors, label, icon, variant = "secondary", disabled, onPress 
   const foreground = variant === "primary" ? colors.accentForeground
     : variant === "danger" ? colors.statusDanger : colors.foreground;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
+    <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} disabled={disabled}
       accessibilityState={{ disabled }} onPress={onPress}
       style={({ pressed }) => [styles.button, {
         backgroundColor: variant === "primary" ? colors.accent : pressed ? colors.surface2 : colors.surface0,
@@ -57,9 +60,9 @@ function Panel({ colors, title, icon, children }: {
   );
 }
 
-function Field({ colors, label, value, onChangeText, placeholder, disabled, error, numeric }: {
+function Field({ colors, label, value, onChangeText, placeholder, disabled, error, numeric, multiline }: {
   colors: Colors; label: string; value: string; onChangeText: (value: string) => void;
-  placeholder?: string; disabled?: boolean; error?: string; numeric?: boolean;
+  placeholder?: string; disabled?: boolean; error?: string; numeric?: boolean; multiline?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   return (
@@ -67,9 +70,9 @@ function Field({ colors, label, value, onChangeText, placeholder, disabled, erro
       <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text>
       <TextInput accessibilityLabel={label} value={value} onChangeText={onChangeText} editable={!disabled}
         placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} autoCapitalize="none"
-        autoCorrect={false} keyboardType={numeric ? "number-pad" : "default"}
+        autoCorrect={false} keyboardType={numeric ? "number-pad" : "default"} multiline={multiline}
         onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-        style={[styles.input, { color: colors.foreground, backgroundColor: colors.surface0,
+        style={[styles.input, multiline && styles.textArea, { color: colors.foreground, backgroundColor: colors.surface0,
           borderColor: error ? colors.statusDanger : focused ? colors.accent : colors.border }]} />
       {error && <Text style={[styles.caption, { color: colors.statusDanger }]}>{error}</Text>}
     </View>
@@ -95,6 +98,8 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<Operation | null>("refresh");
   const [pending, setPending] = useState<DeviceAction>();
+  const [skillEditor, setSkillEditor] = useState<SkillEditor>();
+  const [skillErrors, setSkillErrors] = useState<SkillErrors>({});
   const [width, setWidth] = useState(0);
   const wide = !layout.compact && width >= 740;
   const dirty = Boolean(runtime && draft &&
@@ -137,6 +142,44 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
     if (!rotate) setDeviceName("");
     setPending(undefined);
     setDevices(await list({}));
+  }
+
+  function openSkillEditor(index: number | null, skill?: AgentSkill) {
+    setSkillErrors({});
+    setSkillEditor({
+      index,
+      fields: { id: skill?.id ?? "", name: skill?.name ?? "", description: skill?.description ?? "",
+        tags: skill?.tags.join(", ") ?? "" },
+    });
+  }
+
+  function editSkillField(field: keyof AgentSkill, value: string) {
+    setSkillErrors((errors) => ({ ...errors, [field]: undefined }));
+    setSkillEditor((editor) => editor && { ...editor, fields: { ...editor.fields, [field]: value } });
+  }
+
+  function applySkillEdit() {
+    if (!draft || !skillEditor) return;
+    const { index, fields } = skillEditor;
+    const result = agentSkillSchema.safeParse({
+      ...fields,
+      tags: [...new Set(fields.tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean))],
+    });
+    if (!result.success) {
+      const errors = result.error.flatten().fieldErrors;
+      setSkillErrors({ id: errors.id?.[0], name: errors.name?.[0], description: errors.description?.[0] });
+      return;
+    }
+
+    const skill = result.data;
+    if (draft.skills.some((existing, position) => position !== index && existing.id.toLowerCase() === skill.id.toLowerCase())) {
+      setSkillErrors({ id: "A skill with this ID already exists." });
+      return;
+    }
+    const skills = index === null ? [...draft.skills, skill]
+      : draft.skills.map((existing, position) => position === index ? skill : existing);
+    setDraft({ ...draft, skills });
+    setSkillEditor(undefined);
   }
 
   const statusLabel = runtime?.listening ? "Listening" : runtime?.error ? "Unavailable" : "Stopped";
@@ -202,6 +245,58 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
               </View>
             </Panel>
           </View>
+          <Panel colors={colors} title="Agent Card skills" icon="List">
+            <View style={styles.line}>
+              <Text style={[styles.caption, styles.grow, { color: colors.foregroundMuted }]}>
+                Skills listed on the public Agent Card after you save changes.
+              </Text>
+              <Action colors={colors} label="Add skill" icon="Plus" disabled={Boolean(busy)}
+                onPress={() => openSkillEditor(null)} />
+            </View>
+            {draft.skills.length === 0 && <Text style={[styles.caption, { color: colors.foregroundMuted }]}>
+              No custom skills added.
+            </Text>}
+            {draft.skills.map((skill, index) => (
+              <View key={skill.id} style={[styles.device, { borderColor: colors.border }]}>
+                <View style={styles.line}>
+                  <View style={[styles.skillInfo, styles.grow]}>
+                    <Text style={[styles.label, { color: colors.foreground }]}>{skill.name}</Text>
+                    <Text style={[styles.caption, { color: colors.foregroundMuted }]}>{skill.id}</Text>
+                    <Text style={[styles.caption, { color: colors.foreground }]}>{skill.description}</Text>
+                    {skill.tags.length > 0 && <Text style={[styles.caption, { color: colors.foregroundMuted }]}>
+                      {skill.tags.join(" · ")}
+                    </Text>}
+                  </View>
+                  <View style={styles.actions}>
+                    <Action colors={colors} label="Edit" accessibilityLabel={"Edit skill " + skill.id} disabled={Boolean(busy)}
+                      onPress={() => openSkillEditor(index, skill)} />
+                    <Action colors={colors} label="Remove" accessibilityLabel={"Remove skill " + skill.id} variant="danger"
+                      disabled={Boolean(busy)} onPress={() => setDraft({
+                        ...draft, skills: draft.skills.filter((_, position) => position !== index),
+                      })} />
+                  </View>
+                </View>
+              </View>
+            ))}
+          </Panel>
+          <Modal title={skillEditor?.index === null ? "Add skill" : "Edit skill"} open={Boolean(skillEditor)}
+            onOpenChange={(open) => { if (!open) setSkillEditor(undefined); }}>
+            {skillEditor && <Modal.Content>
+              <Field colors={colors} label="Skill ID" value={skillEditor.fields.id}
+                onChangeText={(value) => editSkillField("id", value)} error={skillErrors.id} />
+              <Field colors={colors} label="Skill name" value={skillEditor.fields.name}
+                onChangeText={(value) => editSkillField("name", value)} error={skillErrors.name} />
+              <Field colors={colors} label="Description" value={skillEditor.fields.description} multiline
+                onChangeText={(value) => editSkillField("description", value)} error={skillErrors.description} />
+              <Field colors={colors} label="Tags (optional)" value={skillEditor.fields.tags} placeholder="e.g. analysis, complexity"
+                onChangeText={(value) => editSkillField("tags", value)} />
+              <View style={styles.saveBar}>
+                <Action colors={colors} label="Cancel" onPress={() => setSkillEditor(undefined)} />
+                <Action colors={colors} label={skillEditor.index === null ? "Add to list" : "Apply edit"} variant="primary"
+                  onPress={applySkillEdit} />
+              </View>
+            </Modal.Content>}
+          </Modal>
           <View style={styles.saveBar}>
             {dirty && <Text style={[styles.caption, styles.grow, { color: colors.foregroundMuted }]}>Unsaved changes</Text>}
             {dirty && <Action colors={colors} label="Discard" disabled={Boolean(busy)}
@@ -299,6 +394,8 @@ const styles = StyleSheet.create({
   caption: { fontSize: 12, lineHeight: 17 },
   field: { minWidth: 0, gap: 6 },
   input: { minHeight: 40, borderRadius: 8, borderWidth: 1, paddingHorizontal: 11, paddingVertical: 8, fontSize: 14, lineHeight: 20 },
+  textArea: { minHeight: 76, textAlignVertical: "top" },
+  skillInfo: { gap: 3 },
   selects: { borderWidth: 1, borderRadius: 9, paddingHorizontal: 2 },
   saveBar: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 8 },
   createRow: { gap: 10 },

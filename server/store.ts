@@ -10,7 +10,7 @@ import { settingsSchema, type Settings } from "../shared/contracts";
 const harnessWorkspace = join(homedir(), "workspace", "harness-env");
 export const defaultSettings: Settings = {
   enabled: true, port: 18765, publicUrl: "", workspace: existsSync(harnessWorkspace) ? harnessWorkspace : homedir(),
-  provider: "codex", model: "gpt-6.2-sol", mode: "full-access",
+  provider: "codex", model: "gpt-6.2-sol", mode: "full-access", skills: [],
 };
 
 export function databasePath() {
