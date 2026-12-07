@@ -5,12 +5,16 @@ import { dirname, join, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ListTasksRequest, Task } from "@a2a-js/sdk";
 import { InMemoryTaskStore, type ServerCallContext, type TaskStore } from "@a2a-js/sdk/server";
-import { settingsSchema, type Settings } from "../shared/contracts";
+import { defaultListenerFields, settingsSchema, type Settings } from "../shared/contracts";
+import type { TlsCredential } from "./tls";
 
 const harnessWorkspace = join(homedir(), "workspace", "harness-env");
+const settingsVersion = 1;
+const defaultCodexMode = "auto";
 export const defaultSettings: Settings = {
-  enabled: true, port: 18765, publicUrl: "", workspace: existsSync(harnessWorkspace) ? harnessWorkspace : homedir(),
-  provider: "codex", model: "gpt-6.2-sol", mode: "full-access", skills: [],
+  enabled: false, port: 18765, publicUrl: "", workspace: existsSync(harnessWorkspace) ? harnessWorkspace : homedir(),
+  ...defaultListenerFields,
+  provider: "codex", model: "gpt-6.2-sol", mode: defaultCodexMode, skills: [],
 };
 
 export function databasePath() {
@@ -52,15 +56,27 @@ export class Store implements TaskStore {
 
   settings() {
     const row = this.db.prepare("SELECT revision,data FROM settings WHERE id=1").get();
-    return row ? { revision: Number(row.revision), settings: settingsSchema.parse(JSON.parse(String(row.data))) }
-      : { revision: 0, settings: { ...defaultSettings } };
+    if (!row) return { revision: 0, settings: { ...defaultSettings }, tls: null };
+    const data = JSON.parse(String(row.data));
+    // Older settings could inherit an enabled listener and full access from the previous defaults.
+    const settings = data.version === undefined
+      ? { ...data, enabled: false, publicUrl: "", mode: data.provider === "codex" ? defaultCodexMode : "" }
+      : data;
+    const tls: TlsCredential | null = typeof data.tlsPem === "string" && data.tlsPem
+      ? { pem: data.tlsPem }
+      : typeof data.tlsCertFile === "string" && typeof data.tlsKeyFile === "string" && data.tlsCertFile && data.tlsKeyFile
+        ? { certFile: data.tlsCertFile, keyFile: data.tlsKeyFile }
+        : null;
+    return { revision: Number(row.revision), settings: settingsSchema.parse(settings), tls };
   }
 
-  saveSettings(settings: Settings, revision: number) {
+  saveSettings(settings: Settings, revision: number, tls: TlsCredential | null = null) {
+    const credentials = !tls ? {} : "pem" in tls ? { tlsPem: tls.pem }
+      : { tlsCertFile: tls.certFile, tlsKeyFile: tls.keyFile };
     const result = this.db.prepare(`
       INSERT INTO settings(id,revision,data) SELECT 1,1,? WHERE ?=0 OR EXISTS(SELECT 1 FROM settings WHERE id=1)
       ON CONFLICT(id) DO UPDATE SET revision=settings.revision+1,data=excluded.data WHERE settings.revision=?
-    `).run(JSON.stringify(settings), revision, revision);
+    `).run(JSON.stringify({ ...settings, ...credentials, version: settingsVersion }), revision, revision);
     if (!result.changes) throw new Error("Settings changed on another client. Reload and try again.");
   }
 

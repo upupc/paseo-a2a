@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { copyText, Icon, Modal, ScrollView, SettingsSelect, SettingsSwitch, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { agentSkillSchema, getProviderOptions, getState, issueToken, listTokens, revokeToken, saveSettings, type AgentSkill } from "../shared/contracts";
+import { agentSkillSchema, bindHosts, downloadTlsPem, getProviderOptions, getState, issueToken, listTokens, revokeToken, saveSettings, type AgentSkill, type TlsChange } from "../shared/contracts";
+import { pickPemFile, saveCertificateFile } from "./pem-file";
 
 type Colors = PluginSurfaceProps["theme"]["colors"];
 type RuntimeState = Awaited<ReturnType<ReturnType<typeof useStateRpc>>>;
@@ -10,15 +11,17 @@ type Device = { name: string; createdAt: string };
 type ProviderOptions = { models: Choice[]; modes: Choice[] };
 type Choice = { id: string; label: string };
 type DeviceAction = { name: string; action: "rotate" | "revoke" };
-type Operation = "refresh" | "save" | "provider" | "token";
+type Operation = "refresh" | "save" | "provider" | "token" | "pem";
 type SkillEditor = { index: number | null; fields: Omit<AgentSkill, "tags"> & { tags: string } };
 type SkillErrors = Partial<Record<keyof AgentSkill, string>>;
+const bindHostOptions = bindHosts.map((host) => ({ value: host, label: host }));
 
 function useStateRpc() { return useRpc(getState); }
 
 function choices(selected: string, options: Choice[]) {
   const values = options.map(({ id, label }) => ({ value: id, label }));
-  return values.some(({ value }) => value === selected) ? values : [{ value: selected, label: selected }, ...values];
+  return values.some(({ value }) => value === selected) ? values
+    : [{ value: selected, label: selected || "Select a permission mode" }, ...values];
 }
 
 function Action({ colors, label, accessibilityLabel = label, icon, variant = "secondary", disabled, onPress }: {
@@ -84,6 +87,7 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
   const toast = useToast();
   const load = useStateRpc();
   const save = useRpc(saveSettings);
+  const download = useRpc(downloadTlsPem);
   const loadProvider = useRpc(getProviderOptions);
   const list = useRpc(listTokens);
   const issue = useRpc(issueToken);
@@ -93,6 +97,7 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
   const [draft, setDraft] = useState<RuntimeState["settings"]>();
   const [options, setOptions] = useState<ProviderOptions>({ models: [], modes: [] });
   const [port, setPort] = useState("");
+  const [tlsChange, setTlsChange] = useState<TlsChange>();
   const [deviceName, setDeviceName] = useState("");
   const [token, setToken] = useState<{ name: string; value: string }>();
   const [message, setMessage] = useState("");
@@ -103,13 +108,17 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
   const [width, setWidth] = useState(0);
   const wide = !layout.compact && width >= 740;
   const dirty = Boolean(runtime && draft &&
-    (JSON.stringify(draft) !== JSON.stringify(runtime.settings) || port !== String(runtime.settings.port)));
+    (tlsChange || JSON.stringify(draft) !== JSON.stringify(runtime.settings) || port !== String(runtime.settings.port)));
   const invalidPort = port.length > 0 && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535);
+  const hasTls = tlsChange ? tlsChange.action !== "remove" : runtime?.tlsConfigured;
+  const needsTls = draft && (draft.bindHost === "0.0.0.0" || /^https:/i.test(draft.publicUrl.trim()) || hasTls);
+  const canTransferPem = layout.platform === "web" && typeof document !== "undefined";
 
   function update(state: RuntimeState) {
     setRuntime(state);
     setDraft(state.settings);
     setPort(String(state.settings.port));
+    setTlsChange(undefined);
   }
 
   async function perform(operation: Operation, action: () => Promise<void>) {
@@ -222,10 +231,43 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
             <Panel colors={colors} title="Listener" icon="Network">
               <SettingsSwitch label="Enable listener" value={draft.enabled} disabled={Boolean(busy)}
                 onValueChange={(enabled) => setDraft({ ...draft, enabled })} />
+              <View style={[styles.selects, { backgroundColor: colors.surface1, borderColor: colors.border }]}>
+                <SettingsSelect label="Bind address" value={draft.bindHost} options={bindHostOptions}
+                  disabled={Boolean(busy)} onValueChange={(value) => {
+                    const bindHost = bindHosts.find((host) => host === value);
+                    if (bindHost) setDraft({ ...draft, bindHost });
+                  }} />
+              </View>
               <Field colors={colors} label="Port" value={port} onChangeText={setPort} numeric disabled={Boolean(busy)}
                 error={invalidPort ? "Enter a port from 1 to 65535." : undefined} />
-              <Field colors={colors} label="Client access URL" value={draft.publicUrl} placeholder="http://host:port"
+              <Field colors={colors} label="Client access URL" value={draft.publicUrl}
+                placeholder={needsTls ? "https://a2a.example.com:18765" : "Default: loopback"}
                 onChangeText={(publicUrl) => setDraft({ ...draft, publicUrl })} disabled={Boolean(busy)} />
+              <Text style={[styles.label, { color: colors.foreground }]}>TLS PEM</Text>
+              <Text style={[styles.caption, { color: colors.foregroundMuted }]}>
+                {tlsChange?.action === "generate" ? "A self-signed certificate will be generated on save using the HTTPS client URL."
+                  : tlsChange?.action === "upload" ? "PEM selected. Save changes to apply it."
+                  : tlsChange?.action === "remove" ? "The saved PEM will be removed on save."
+                  : runtime.tlsConfigured ? "TLS PEM configured."
+                  : "Upload a certificate and private key in one PEM or generate a self-signed certificate."}
+              </Text>
+              <View style={styles.actions}>
+                {canTransferPem && <Action colors={colors} label="Upload PEM" icon="Upload" disabled={Boolean(busy)}
+                  onPress={() => void perform("pem", async () => {
+                    const pem = await pickPemFile();
+                    if (pem !== undefined) setTlsChange({ action: "upload", pem });
+                  })} />}
+                <Action colors={colors} label="Generate PEM" disabled={Boolean(busy)}
+                  onPress={() => setTlsChange({ action: "generate" })} />
+                {canTransferPem && runtime.tlsConfigured &&
+                  <Action colors={colors} label="Download certificate" icon="Download" disabled={Boolean(busy)}
+                    onPress={() => void perform("pem", async () => saveCertificateFile((await download({})).pem))} />}
+                {hasTls && <Action colors={colors} label="Remove PEM" disabled={Boolean(busy)}
+                  onPress={() => setTlsChange(runtime.tlsConfigured ? { action: "remove" } : undefined)} />}
+              </View>
+              {!canTransferPem && <Text style={[styles.caption, { color: colors.foregroundMuted }]}>
+                Use Paseo Web to upload a PEM or download the certificate.
+              </Text>}
             </Panel>
             <Panel colors={colors} title="Agent defaults" icon="Bot">
               <Field colors={colors} label="Workspace directory" value={draft.workspace} disabled={Boolean(busy)}
@@ -234,9 +276,9 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
                 <SettingsSelect label="Provider" value={draft.provider} options={choices(draft.provider, runtime.providers)}
                   disabled={Boolean(busy)} onValueChange={(provider) => void perform("provider", async () => {
                     const result = await loadProvider({ provider });
-                    if (!result.defaultModel || !result.defaultMode) throw new Error("This provider has no selectable model or permission mode.");
+                    if (!result.defaultModel) throw new Error("This provider has no selectable model.");
                     setOptions(result);
-                    setDraft({ ...draft, provider, model: result.defaultModel, mode: result.defaultMode });
+                    setDraft({ ...draft, provider, model: result.defaultModel, mode: result.defaultMode ?? "" });
                   })} />
                 <SettingsSelect label="Model" value={draft.model} options={choices(draft.model, options.models)}
                   disabled={Boolean(busy)} onValueChange={(model) => setDraft({ ...draft, model })} />
@@ -303,7 +345,7 @@ export function Configuration({ theme, layout }: PluginSurfaceProps) {
               onPress={() => void perform("refresh", refresh)} />}
             <Action colors={colors} label={busy === "save" ? "Saving…" : "Save changes"} variant="primary"
               disabled={Boolean(busy) || !dirty || !port || invalidPort} onPress={() => void perform("save", async () => {
-                update(await save({ settings: { ...draft, port: Number(port) }, revision: runtime.revision }));
+                update(await save({ settings: { ...draft, port: Number(port) }, revision: runtime.revision, tlsChange }));
                 toast.show("Settings saved", { variant: "success" });
               })} />
           </View>

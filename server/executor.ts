@@ -5,6 +5,7 @@ import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { AgentEvent, type AgentExecutor, type ExecutionEventBus, type RequestContext } from "@a2a-js/sdk/server";
 import type { PaseoAgentHandle, PaseoApi } from "@getpaseo/client";
 import type { Settings } from "../shared/contracts";
+import { defaultPermissionMode } from "./permissions";
 import type { Store } from "./store";
 import { taskTitle } from "./task-title";
 
@@ -115,10 +116,13 @@ export class Executor implements AgentExecutor {
     };
     try {
       const settings = this.store.settings().settings;
-      const previous = this.store.session(owner, contextId);
       const handle = await this.sessionAgent(owner, contextId, settings, text);
       const snapshot = (await handle.refresh())?.agent;
-      if (snapshot?.status === "running") throw new Error("This Paseo agent already has a running turn.");
+      if (!snapshot) throw new Error("The Paseo session no longer exists.");
+      if (snapshot.status === "running") throw new Error("This Paseo agent already has a running turn.");
+      const mode = snapshot.provider === settings.provider ? settings.mode
+        : defaultPermissionMode(await this.paseo.providers.listModes(snapshot.provider, { cwd: snapshot.cwd }));
+      if (!mode) throw new Error("No permission mode is configured for this Paseo session.");
       const messageId = randomUUID();
       let ownsMessage = false;
       const subscription = handle.timeline.subscribe(({ event }) => {
@@ -142,8 +146,7 @@ export class Executor implements AgentExecutor {
         turn.handle = handle;
         const completion = handle.run(text, {
           messageId, activeTurnBehavior: "queue", timeoutMs: 60 * 60 * 1000,
-          ...(previous?.legacy_thread && !previous.agent_id && settings.provider === "codex"
-            ? { sessionMode: settings.mode } : {}),
+          sessionMode: mode,
         });
         sendStatus(bus, taskId, contextId, TaskState.TASK_STATE_WORKING);
         let result = await completion;
