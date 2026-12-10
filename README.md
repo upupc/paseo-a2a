@@ -2,7 +2,7 @@
 
 Paseo A2A is a Paseo plugin that exposes its configured agent provider through A2A 1.0. The plugin serves the Agent Card, JSON-RPC, HTTP+JSON, and SSE directly from its backend process. Paseo owns the agent sessions and shows them in the app.
 
-![Paseo A2A settings showing the connection status, listener configuration, agent defaults, and device tokens](assets/settings.png)
+![Paseo A2A 0.1.1 settings showing the disabled listener, loopback binding, TLS options, and default agent permissions](assets/settings.png)
 
 ## Install
 
